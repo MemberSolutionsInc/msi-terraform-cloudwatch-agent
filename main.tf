@@ -128,17 +128,66 @@ locals {
     }
   }
 
-  linux_config_json = jsonencode({
-    metrics = merge(local.agent_config_base, {
-      metrics_collected = local.linux_metrics_collected
-    })
-  })
+  # Optional extras (off by default). Built with a filtered for-expression
+  # instead of `cond ? {...} : {}` to avoid Terraform's "Inconsistent
+  # conditional result types" error, same reason as the jsonencode() note
+  # above.
+  linux_swap_metrics = {
+    for k, v in {
+      swap = {
+        measurement = [
+          "swap_used_percent",
+        ]
+        metrics_collection_interval = var.metrics_collection_interval
+      }
+    } : k => v if var.collect_swap
+  }
 
-  windows_config_json = jsonencode({
+  windows_swap_metrics = {
+    for k, v in {
+      # "*" follows AWS's documented example. Not "_Total" alone, see the
+      # PhysicalDisk note above for why a lone named instance is avoided.
+      "Paging File" = {
+        measurement = [
+          "% Usage",
+        ]
+        resources                   = ["*"]
+        metrics_collection_interval = var.metrics_collection_interval
+      }
+    } : k => v if var.collect_swap
+  }
+
+  log_group_names = toset([for f in var.log_files : f.log_group_name])
+
+  logs_section = {
+    for k, v in {
+      logs = {
+        logs_collected = {
+          files = {
+            collect_list = [
+              for f in var.log_files : {
+                file_path       = f.file_path
+                log_group_name  = f.log_group_name
+                log_stream_name = f.log_stream_name
+              }
+            ]
+          }
+        }
+      }
+    } : k => v if length(var.log_files) > 0
+  }
+
+  linux_config_json = jsonencode(merge({
     metrics = merge(local.agent_config_base, {
-      metrics_collected = local.windows_metrics_collected
+      metrics_collected = merge(local.linux_metrics_collected, local.linux_swap_metrics)
     })
-  })
+  }, local.logs_section))
+
+  windows_config_json = jsonencode(merge({
+    metrics = merge(local.agent_config_base, {
+      metrics_collected = merge(local.windows_metrics_collected, local.windows_swap_metrics)
+    })
+  }, local.logs_section))
 
   cloudwatch_agent_config_json = var.os_type == "windows" ? local.windows_config_json : local.linux_config_json
 
@@ -174,9 +223,23 @@ resource "aws_ssm_parameter" "cloudwatch_agent_config" {
   tags = var.tags
 }
 
+# Created here (not by the agent) so retention is set. A group the agent
+# creates itself never expires.
+resource "aws_cloudwatch_log_group" "agent" {
+  for_each = local.log_group_names
+
+  name = each.value
+  retention_in_days = max([
+    for f in var.log_files : f.retention_in_days if f.log_group_name == each.value
+  ]...)
+
+  tags = var.tags
+}
+
 resource "aws_ssm_association" "cloudwatch_agent" {
-  name             = "AmazonCloudWatch-ManageAgent"
-  association_name = var.association_name
+  name                = "AmazonCloudWatch-ManageAgent"
+  association_name    = var.association_name
+  schedule_expression = var.association_schedule_expression
 
   parameters = {
     action                        = "configure"
@@ -193,6 +256,8 @@ resource "aws_ssm_association" "cloudwatch_agent" {
       values = targets.value.values
     }
   }
+
+  depends_on = [aws_cloudwatch_log_group.agent]
 }
 
 resource "aws_iam_role_policy_attachment" "cloudwatch_agent_server_policy" {

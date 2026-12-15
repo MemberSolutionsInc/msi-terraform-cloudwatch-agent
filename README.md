@@ -134,6 +134,45 @@ that single-named-resource request triggers. `windows_disk_resources` isn't
 used here since the alarm still keys off `_Total` specifically, not a
 per-drive value.
 
+### Optional: re-run schedule, swap and log files
+
+All three are off by default, so existing invocations don't change.
+
+```hcl
+  # Re-apply config and restart the agent daily, so a stopped agent comes back
+  association_schedule_expression = "rate(1 day)"
+
+  # Linux swap_used_percent / Windows "Paging File" "% Usage"
+  collect_swap = true
+
+  # Ship log files to CloudWatch Logs (log groups are created here, with retention)
+  log_files = [
+    {
+      file_path       = "C:\\inetpub\\logs\\LogFiles\\W3SVC1\\*.log"
+      log_group_name  = "/my-app/iis"
+      log_stream_name = "{instance_id}-W3SVC1"
+    },
+    {
+      file_path       = "C:\\inetpub\\logs\\LogFiles\\W3SVC2\\*.log"
+      log_group_name  = "/my-app/iis"
+      log_stream_name = "{instance_id}-W3SVC2"
+    },
+  ]
+```
+
+**One entry per log series.** When a `file_path` wildcard matches several
+files, the agent only ships the most recently modified one ("Only the latest
+file is pushed to CloudWatch Logs based on file modification time", AWS
+CloudWatch agent config docs). That's right for a rotating series like
+`u_ex*.log`, but a pattern spanning several IIS sites (`W3SVC*\*.log`) would
+only ship whichever site wrote last. Give each site its own entry and stream.
+
+Without a schedule, the SSM association only runs when it's created or when
+the association itself changes (targets, schedule). Changing only the config
+in the SSM parameter does **not** re-run it, and an agent that stops later
+(reboot, patching) stays stopped. With a schedule, both are picked up on the
+next run. Each run restarts the agent (a gap of a few seconds in metrics).
+
 ## Inputs
 
 | Name | Description | Type | Default | Required |
@@ -149,6 +188,9 @@ per-drive value.
 | `manage_iam_policies` | Whether this invocation attaches the required managed policies to `instance_iam_role_name`. Set `false` for shared-role instances already covered elsewhere | `bool` | `true` | no |
 | `instance_iam_role_name` | Name of the existing IAM role attached to the target EC2 instances. Required when `manage_iam_policies = true` | `string` | `""` | conditionally |
 | `association_name` | Name given to the SSM association that deploys and configures the CloudWatch Agent | `string` | `"msi-cloudwatch-agent-config"` | no |
+| `association_schedule_expression` | How often the association re-runs (e.g. `"rate(1 day)"`). `null` = run once | `string` | `null` | no |
+| `collect_swap` | Collect swap (Linux `swap_used_percent`, Windows `Paging File` `% Usage`) | `bool` | `false` | no |
+| `log_files` | Log files to ship: `file_path`, `log_group_name`, optional `log_stream_name` (default `{instance_id}`) and `retention_in_days` (default `30`) | `list(object)` | `[]` | no |
 
 ## Outputs
 

@@ -92,6 +92,46 @@ variable "association_name" {
   default     = "msi-cloudwatch-agent-config"
 }
 
+variable "association_schedule_expression" {
+  description = <<-EOT
+    How often the SSM association re-runs, e.g. "rate(1 day)" or a cron
+    expression. Each run re-applies the config and restarts the agent, so an
+    agent that stopped (reboot, patching, manual stop) comes back on its own.
+    Default null keeps the old behavior: the association runs once when
+    created or when its targets/config change, and never again.
+  EOT
+  type        = string
+  default     = null
+}
+
+variable "collect_swap" {
+  description = <<-EOT
+    Collect swap usage: Linux "swap_used_percent", Windows "Paging File"
+    "% Usage". Off by default so existing invocations don't change.
+  EOT
+  type        = bool
+  default     = false
+}
+
+variable "log_files" {
+  description = <<-EOT
+    Log files the agent ships to CloudWatch Logs. Empty (default) = no log
+    collection. file_path supports glob wildcards, but when several files
+    match, the agent ships only the most recently modified one, so use one
+    entry per log series (e.g. one per IIS site). The log group is created
+    by this module with retention_in_days, so it must not already exist and
+    must not be shared with another invocation. log_stream_name defaults to
+    the instance ID.
+  EOT
+  type = list(object({
+    file_path         = string
+    log_group_name    = string
+    log_stream_name   = optional(string, "{instance_id}")
+    retention_in_days = optional(number, 30)
+  }))
+  default = []
+}
+
 variable "tags" {
   description = "Tags applied to the SSM parameter holding the Agent config. aws_ssm_association does not support tagging, so they aren't applied there."
   type        = map(string)
